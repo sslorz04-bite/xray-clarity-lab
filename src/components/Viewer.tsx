@@ -21,7 +21,8 @@ interface ViewerProps {
 
 const Viewer: React.FC<ViewerProps> = ({ file, params, onMetricsUpdate, canvasRef }) => {
   const [_imageId, setImageId] = useState<string | null>(null);
-  const [originalImage, setOriginalImage] = useState<cornerstone.Image | null>(null);
+  const [originalDicom, setOriginalDicom] = useState<cornerstone.Image | null>(null);
+  const [standardImage, setStandardImage] = useState<HTMLImageElement | null>(null);
   
   // ROI State
   const [roiStart, setRoiStart] = useState<{x: number, y: number} | null>(null);
@@ -40,84 +41,104 @@ const Viewer: React.FC<ViewerProps> = ({ file, params, onMetricsUpdate, canvasRe
   // Load Image
   useEffect(() => {
     if (file) {
-      const load = async () => {
-        const imageId = cornerstoneWADOImageLoader.wadouri.fileManager.add(file);
-        setImageId(imageId);
-        try {
-          const image = await cornerstone.loadAndCacheImage(imageId);
-          setOriginalImage(image);
-          renderImage(image);
-        } catch (e) {
-          console.error("Error loading image:", e);
-        }
-      };
-      load();
+      setOriginalDicom(null);
+      setStandardImage(null);
+      setImageId(null);
+
+      // Simple check for DICOM vs Image
+      // DICOM often has .dcm extension or no extension, but let's assume if it's image/png or image/jpeg it is standard.
+      if (file.type.startsWith('image/')) {
+          const reader = new FileReader();
+          reader.onload = (e) => {
+              const img = new Image();
+              img.onload = () => {
+                  setStandardImage(img);
+                  renderImage(); // Trigger initial render logic
+              };
+              img.src = e.target?.result as string;
+          };
+          reader.readAsDataURL(file);
+      } else {
+        // Assume DICOM
+        const load = async () => {
+            const imageId = cornerstoneWADOImageLoader.wadouri.fileManager.add(file);
+            setImageId(imageId);
+            try {
+            const image = await cornerstone.loadAndCacheImage(imageId);
+            setOriginalDicom(image);
+            renderImage();
+            } catch (e) {
+            console.error("Error loading image:", e);
+            }
+        };
+        load();
+      }
     }
   }, [file]);
 
   // Render & Simulate
   useEffect(() => {
-    if (originalImage && canvasRef.current) {
-        // We need to re-render the base image then apply simulation
-        // 1. Render original DICOM to an offscreen canvas or temp canvas
-        // Cornerstone renders to a canvas. We can get the pixel data.
-        
-        // Strategy:
-        // Use Cornerstone to render the base image (with window/level applied if we want, or raw)
-        // Then copy that to our main canvas.
-        // Then apply OpenCV simulation.
-        
-        // For simplicity: We will render the cornerstone image to a hidden canvas, 
-        // then read that into OpenCV, process, and draw to visible canvas.
-        
+    if ((originalDicom || standardImage) && canvasRef.current) {
         renderAndSimulate();
     }
-  }, [originalImage, params]);
+  }, [originalDicom, standardImage, params]);
 
   const renderAndSimulate = async () => {
-      if (!originalImage || !canvasRef.current) return;
+      if ((!originalDicom && !standardImage) || !canvasRef.current) return;
 
-      // Create a temp canvas to render the base cornerstone image
+      // Create a temp canvas
       const tempCanvas = document.createElement('canvas');
-      tempCanvas.width = originalImage.width;
-      tempCanvas.height = originalImage.height;
       
-      // We need a enabled element for cornerstone to draw into. 
-      // This is a bit heavy. Alternative: map pixel data directly to canvas.
-      // Let's try mapping pixel data to ImageData.
+      let width, height;
+      if (originalDicom) {
+          width = originalDicom.width;
+          height = originalDicom.height;
+      } else if (standardImage) {
+          width = standardImage.width;
+          height = standardImage.height;
+      } else {
+          return;
+      }
+
+      tempCanvas.width = width;
+      tempCanvas.height = height;
       
       const ctx = tempCanvas.getContext('2d');
       if (!ctx) return;
 
-      const imageData = ctx.createImageData(originalImage.width, originalImage.height);
-      const pixelData = originalImage.getPixelData();
-      
-      // Simple min/max scaling to 0-255 for display
-      // In real DICOM viewer we use Window/Level. 
-      // Here we map the full range to 0-255 for the "base" image before simulation.
-      let min = originalImage.minPixelValue;
-      let max = originalImage.maxPixelValue;
-      // Safety check
-      if (max === min) max = min + 1;
+      if (originalDicom) {
+        const imageData = ctx.createImageData(width, height);
+        const pixelData = originalDicom.getPixelData();
+        
+        let min = originalDicom.minPixelValue;
+        let max = originalDicom.maxPixelValue;
+        if (max === min) max = min + 1;
 
-      for (let i = 0; i < pixelData.length; i++) {
-          const val = pixelData[i];
-          const displayVal = ((val - min) / (max - min)) * 255;
-          imageData.data[i * 4] = displayVal;
-          imageData.data[i * 4 + 1] = displayVal;
-          imageData.data[i * 4 + 2] = displayVal;
-          imageData.data[i * 4 + 3] = 255;
+        for (let i = 0; i < pixelData.length; i++) {
+            const val = pixelData[i];
+            const displayVal = ((val - min) / (max - min)) * 255;
+            imageData.data[i * 4] = displayVal;
+            imageData.data[i * 4 + 1] = displayVal;
+            imageData.data[i * 4 + 2] = displayVal;
+            imageData.data[i * 4 + 3] = 255;
+        }
+        ctx.putImageData(imageData, 0, 0);
+      } else if (standardImage) {
+          // Draw standard image directly
+          ctx.drawImage(standardImage, 0, 0);
       }
-      ctx.putImageData(imageData, 0, 0);
 
       // Now apply simulation using OpenCV
-      // We pass the tempCanvas (source) and canvasRef (dest)
       await applySimulation(tempCanvas, canvasRef.current, params);
       
       // Re-calculate metrics if ROI exists
       if (roiStart && roiEnd && bgStart && bgEnd) {
           calculateCurrentMetrics();
       }
+  };
+
+  const renderImage = (_image?: cornerstone.Image) => {
+      // Initial render handled by effect
   };
 
   const calculateCurrentMetrics = () => {
@@ -150,9 +171,7 @@ const Viewer: React.FC<ViewerProps> = ({ file, params, onMetricsUpdate, canvasRe
       }
   };
 
-  const renderImage = (_image: cornerstone.Image) => {
-      // Initial render handled by effect
-  };
+
 
   // Mouse Handlers for ROI
   const handleMouseDown = (e: React.MouseEvent) => {

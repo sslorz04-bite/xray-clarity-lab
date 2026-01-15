@@ -99,7 +99,7 @@ function App() {
                 ) : (
                     <div className="text-center p-10 border-2 border-dashed border-gray-700/50 rounded-2xl bg-black/20 hover:border-blue-500/50 transition-all group">
                         <div className="text-6xl mb-4 opacity-50 group-hover:scale-110 transition-transform duration-300">📁</div>
-                        <p className="text-2xl text-gray-300 mb-2 font-light">Drop DICOM file here</p>
+                        <p className="text-2xl text-gray-300 mb-2 font-light">Drop DICOM or Image file here</p>
                         <p className="text-sm text-gray-500 font-mono">or click to browse</p>
                         {isDragActive && <p className="text-blue-400 mt-4 animate-pulse">Release to load!</p>}
                     </div>
